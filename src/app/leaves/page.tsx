@@ -46,7 +46,6 @@ export default function LeavesPage() {
   });
 
   const load = React.useCallback(async () => {
-    setLoading(true);
     try {
       const [lRes, eRes] = await Promise.all([
         fetch(`/api/leaves${statusFilter ? `?status=${statusFilter}` : ""}`, { cache: "no-store" }),

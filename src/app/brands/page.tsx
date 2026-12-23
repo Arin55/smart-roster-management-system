@@ -61,7 +61,6 @@ export default function BrandsPage() {
   });
 
   const loadAll = React.useCallback(async () => {
-    setLoading(true);
     try {
       const [bRes, pRes, prRes] = await Promise.all([
         fetch("/api/brands", { cache: "no-store" }),
@@ -74,13 +73,13 @@ export default function BrandsPage() {
       setPods((await pRes.json()).pods ?? []);
       const procs = (await prRes.json()).processes ?? [];
       setProcesses(procs);
-      if (procs.length > 0 && !ruleForm.process_id) {
-        setRuleForm((f) => ({ ...f, process_id: procs[0].id }));
+      if (procs.length > 0) {
+        setRuleForm((f) => (f.process_id ? f : { ...f, process_id: procs[0].id }));
       }
     } finally {
       setLoading(false);
     }
-  }, [ruleForm.process_id]);
+  }, []);
 
   React.useEffect(() => {
     loadAll();

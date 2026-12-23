@@ -75,8 +75,18 @@ export default function EmployeesPage() {
     rosterHistory: Array<{ id: string; work_date: string; status: string; brand_code: string; process_code: string }>;
   } | null>(null);
 
+  const loadLookups = React.useCallback(async () => {
+    const [podRes, brdRes, prcRes] = await Promise.all([
+      fetch("/api/pods", { cache: "no-store" }),
+      fetch("/api/brands", { cache: "no-store" }),
+      fetch("/api/processes", { cache: "no-store" }),
+    ]);
+    setPods((await podRes.json()).pods ?? []);
+    setBrands((await brdRes.json()).brands ?? []);
+    setProcesses((await prcRes.json()).processes ?? []);
+  }, []);
+
   const loadAll = React.useCallback(async () => {
-    setLoading(true);
     try {
       const qs = new URLSearchParams();
       if (search) qs.set("search", search);
@@ -84,18 +94,10 @@ export default function EmployeesPage() {
       if (brandFilter) qs.set("brandId", brandFilter);
       if (procFilter) qs.set("processId", procFilter);
 
-      const [empRes, podRes, brdRes, prcRes] = await Promise.all([
-        fetch(`/api/employees?${qs.toString()}`, { cache: "no-store" }),
-        fetch("/api/pods", { cache: "no-store" }),
-        fetch("/api/brands", { cache: "no-store" }),
-        fetch("/api/processes", { cache: "no-store" }),
-      ]);
+      const empRes = await fetch(`/api/employees?${qs.toString()}`, { cache: "no-store" });
       const empData = await empRes.json();
       setEmployees(empData.employees ?? []);
       setCanManage(Boolean(empData.canManage));
-      setPods((await podRes.json()).pods ?? []);
-      setBrands((await brdRes.json()).brands ?? []);
-      setProcesses((await prcRes.json()).processes ?? []);
       setPage(1);
     } finally {
       setLoading(false);
@@ -103,9 +105,17 @@ export default function EmployeesPage() {
   }, [search, podFilter, brandFilter, procFilter]);
 
   React.useEffect(() => {
+    loadLookups();
+  }, [loadLookups]);
+
+  React.useEffect(() => {
+    if (!search) {
+      loadAll();
+      return;
+    }
     const t = setTimeout(loadAll, 150);
     return () => clearTimeout(t);
-  }, [loadAll]);
+  }, [loadAll, search]);
 
   const totalPages = Math.max(1, Math.ceil(employees.length / PAGE_SIZE));
   const paged = employees.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
