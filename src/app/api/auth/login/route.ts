@@ -1,0 +1,128 @@
+import { NextRequest, NextResponse } from "next/server";
+import { loginSchema } from "@/lib/validations/schemas";
+import { loadDb } from "@/lib/db/store";
+import { verifyPassword } from "@/lib/auth/password";
+import {
+  createSessionToken,
+  SESSION_COOKIE_NAME,
+} from "@/lib/auth/session";
+import {
+  createServerSupabaseClient,
+  isSupabaseServerConfigured,
+} from "@/lib/supabase/server";
+import { DEMO_ACCOUNTS } from "@/lib/db/seed-data";
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const parsed = loginSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Valid email and password are required." },
+        { status: 400 }
+      );
+    }
+
+    const email = parsed.data.email.trim().toLowerCase();
+    const password = parsed.data.password;
+
+    // 1. Supabase Auth path when configured
+    if (isSupabaseServerConfigured()) {
+      const supabase = await createServerSupabaseClient();
+      if (supabase) {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
+        if (error || !data.user) {
+          return NextResponse.json(
+            { error: error?.message || "Invalid email or password." },
+            { status: 401 }
+          );
+        }
+        const db = await loadDb();
+        const profile = db.profiles.find(
+          (p) => p.id === data.user.id || p.email.toLowerCase() === email
+        );
+        if (!profile || !profile.is_active) {
+          return NextResponse.json(
+            { error: "User profile is missing or deactivated." },
+            { status: 403 }
+          );
+        }
+        return NextResponse.json({
+          user: {
+            userId: profile.id,
+            email: profile.email,
+            fullName: profile.full_name,
+            role: profile.role,
+            employeeId: profile.employee_id,
+            authMode: "supabase",
+          },
+        });
+      }
+    }
+
+    // 2. Local Persistent Mode: verify against PBKDF2 hashed credentials in local DB
+    const db = await loadDb();
+    const cred = db.credentials.find((c) => c.email.toLowerCase() === email);
+    if (!cred || !verifyPassword(password, cred.password_hash)) {
+      return NextResponse.json(
+        { error: "Invalid email or password." },
+        { status: 401 }
+      );
+    }
+    const profile = db.profiles.find((p) => p.id === cred.profile_id);
+    if (!profile || !profile.is_active) {
+      return NextResponse.json(
+        { error: "Account is deactivated." },
+        { status: 403 }
+      );
+    }
+
+    const sessionPayload = {
+      userId: profile.id,
+      email: profile.email,
+      fullName: profile.full_name,
+      role: profile.role,
+      employeeId: profile.employee_id,
+      authMode: "local" as const,
+    };
+
+    const isHttps =
+      req.headers.get("x-forwarded-proto") === "https" ||
+      req.url.startsWith("https://");
+    const token = createSessionToken(sessionPayload);
+    const res = NextResponse.json({ user: sessionPayload });
+    res.cookies.set(SESSION_COOKIE_NAME, token, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: isHttps,
+      path: "/",
+      maxAge: 60 * 60 * 24 * 7,
+    });
+    return res;
+  } catch (err) {
+    console.error("Login error:", err);
+    return NextResponse.json(
+      { error: "Unable to process login request." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function GET() {
+  // Expose non-sensitive demo metadata only when running in local mode
+  return NextResponse.json({
+    supabaseConfigured: isSupabaseServerConfigured(),
+    demoAccounts: isSupabaseServerConfigured()
+      ? []
+      : DEMO_ACCOUNTS.map(({ email, role, label, description, password }) => ({
+          email,
+          password,
+          role,
+          label,
+          description,
+        })),
+  });
+}
