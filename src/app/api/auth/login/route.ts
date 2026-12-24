@@ -75,10 +75,47 @@ export async function POST(req: NextRequest) {
             { status: 401 }
           );
         }
-        const db = await loadDb();
-        const profile = db.profiles.find(
-          (p) => p.id === data.user.id || p.email.toLowerCase() === email
-        );
+        // Fast direct lookup on profiles instead of loading all 15 tables during login
+        const adminDb = createAdminSupabaseClient();
+        const reader = adminDb ?? supabase;
+        const { data: profileRow, error: profileErr } = await reader
+          .from("profiles")
+          .select("*")
+          .or(`id.eq.${data.user.id},email.ilike.${email}`)
+          .limit(1)
+          .maybeSingle();
+
+        if (profileErr) {
+          console.error("Supabase profiles query error:", profileErr.message);
+          return NextResponse.json(
+            {
+              error: `Supabase database error: ${profileErr.message}`,
+              hint: "Check that SUPABASE_SERVICE_ROLE_KEY is valid and supabase/migrations/001_initial_schema.sql + supabase/seed.sql have been run in Supabase SQL Editor.",
+            },
+            { status: 500 }
+          );
+        }
+
+        let profile = profileRow as
+          | {
+              id: string;
+              email: string;
+              full_name: string;
+              role: string;
+              employee_id: string | null;
+              is_active: boolean;
+            }
+          | null;
+
+        if (!profile) {
+          // Fallback read if profiles table is empty / missing row
+          const db = await loadDb();
+          profile =
+            db.profiles.find(
+              (p) => p.id === data.user.id || p.email.toLowerCase() === email
+            ) ?? null;
+        }
+
         if (!profile || !profile.is_active) {
           return NextResponse.json(
             {
@@ -143,7 +180,12 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     console.error("Login error:", err);
     return NextResponse.json(
-      { error: "Unable to process login request." },
+      {
+        error:
+          err instanceof Error
+            ? `Login failed: ${err.message}`
+            : "Unable to process login request.",
+      },
       { status: 500 }
     );
   }

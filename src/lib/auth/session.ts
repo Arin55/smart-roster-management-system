@@ -3,10 +3,10 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import type { AuthSession, UserRole } from "@/types/domain";
 import {
+  createAdminSupabaseClient,
   createServerSupabaseClient,
   isSupabaseServerConfigured,
 } from "@/lib/supabase/server";
-import { loadDb } from "@/lib/db/store";
 
 export const SESSION_COOKIE_NAME = "srms_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
@@ -73,14 +73,19 @@ export async function getSession(): Promise<AuthSession | null> {
         data: { user },
       } = await supabase.auth.getUser();
       if (user) {
-        const db = await loadDb();
-        const profile = db.profiles.find((p) => p.id === user.id || p.email === user.email);
+        const reader = createAdminSupabaseClient() ?? supabase;
+        const { data: profile } = await reader
+          .from("profiles")
+          .select("id, email, full_name, role, employee_id, is_active")
+          .or(`id.eq.${user.id},email.ilike.${user.email ?? ""}`)
+          .limit(1)
+          .maybeSingle();
         if (profile && profile.is_active) {
           return {
             userId: profile.id,
             email: profile.email,
             fullName: profile.full_name,
-            role: profile.role,
+            role: profile.role as UserRole,
             employeeId: profile.employee_id,
             authMode: "supabase",
           };
