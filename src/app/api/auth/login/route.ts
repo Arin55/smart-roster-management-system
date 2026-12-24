@@ -7,7 +7,9 @@ import {
   SESSION_COOKIE_NAME,
 } from "@/lib/auth/session";
 import {
+  createAdminSupabaseClient,
   createServerSupabaseClient,
+  isSupabaseAdminConfigured,
   isSupabaseServerConfigured,
 } from "@/lib/supabase/server";
 import { DEMO_ACCOUNTS } from "@/lib/db/seed-data";
@@ -30,10 +32,43 @@ export async function POST(req: NextRequest) {
     if (isSupabaseServerConfigured()) {
       const supabase = await createServerSupabaseClient();
       if (supabase) {
-        const { data, error } = await supabase.auth.signInWithPassword({
+        let { data, error } = await supabase.auth.signInWithPassword({
           email,
           password,
         });
+
+        // Auto-provision seeded evaluation account into Supabase Auth on first login
+        // only when email + password match DEMO_ACCOUNTS verbatim and service role key is set.
+        if ((error || !data.user) && process.env.ALLOW_DEMO_AUTO_PROVISION !== "false") {
+          const matchedDemo = DEMO_ACCOUNTS.find(
+            (acc) => acc.email.toLowerCase() === email && acc.password === password
+          );
+          if (matchedDemo && isSupabaseAdminConfigured()) {
+            const adminClient = createAdminSupabaseClient();
+            if (adminClient) {
+              const { error: createErr } = await adminClient.auth.admin.createUser({
+                email: matchedDemo.email,
+                password: matchedDemo.password,
+                email_confirm: true,
+                user_metadata: {
+                  full_name: matchedDemo.label,
+                  role: matchedDemo.role,
+                },
+              });
+              if (createErr && !createErr.message.toLowerCase().includes("already")) {
+                console.error("Demo auth auto-provision error:", createErr.message);
+              } else {
+                const retry = await supabase.auth.signInWithPassword({
+                  email,
+                  password,
+                });
+                data = retry.data;
+                error = retry.error;
+              }
+            }
+          }
+        }
+
         if (error || !data.user) {
           return NextResponse.json(
             { error: error?.message || "Invalid email or password." },
@@ -46,7 +81,10 @@ export async function POST(req: NextRequest) {
         );
         if (!profile || !profile.is_active) {
           return NextResponse.json(
-            { error: "User profile is missing or deactivated." },
+            {
+              error:
+                "User profile is missing in Supabase public.profiles. Please run supabase/migrations/001_initial_schema.sql and supabase/seed.sql.",
+            },
             { status: 403 }
           );
         }
@@ -112,17 +150,17 @@ export async function POST(req: NextRequest) {
 }
 
 export async function GET() {
-  // Expose non-sensitive demo metadata only when running in local mode
+  const showDemo = process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGIN !== "false";
   return NextResponse.json({
     supabaseConfigured: isSupabaseServerConfigured(),
-    demoAccounts: isSupabaseServerConfigured()
-      ? []
-      : DEMO_ACCOUNTS.map(({ email, role, label, description, password }) => ({
+    demoAccounts: showDemo
+      ? DEMO_ACCOUNTS.map(({ email, role, label, description, password }) => ({
           email,
           password,
           role,
           label,
           description,
-        })),
+        }))
+      : [],
   });
 }
